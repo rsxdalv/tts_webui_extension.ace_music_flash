@@ -2,7 +2,7 @@ import gradio as gr
 
 from .examples import EXAMPLES
 from .generation import generate_json
-from .installer import InstallError, download_models, install_all, install_program, is_installed, models_present, run_setup
+from .installer import InstallError, download_models, effective_precision, install_all, install_program, is_installed, models_present, run_setup
 from .platform_plan import detect_plan
 from .service import ServiceError, ServiceManager
 from .settings import (BACKEND_CHOICES, LM_BACKEND_CHOICES, PRECISIONS, SOURCE_CHOICES, STAGED_CHOICES, load_settings,
@@ -19,11 +19,12 @@ def _status_text() -> str:
     s = load_settings()
     plan = detect_plan()
     manager = ServiceManager(s, plan)  # adds the "Python environment" note to the plan
+    precision = effective_precision(s, plan)  # the CPU baseline reads bf16 whatever the setting says
     lines = [
         f"Machine: {plan.system}/{plan.arch}, runtime plan: {plan.runtime}"
         + (f", GPU: {plan.gpu.name} ({plan.vram_gib:.1f} GiB)" if plan.gpu and plan.gpu.vram_bytes else ""),
         f"Program: {'installed' if is_installed(s) else 'NOT installed'} ({s.binary()})",
-        f"Models ({s.precision}): {'present' if models_present(s) else 'missing'} in {s.models_path()}",
+        f"Models ({precision}): {'present' if models_present(s, precision) else 'missing'} in {s.models_path()}",
         f"Service: {manager.status()}",
     ] + [f"Note: {n}" for n in plan.notes]
     return "\n".join(lines)

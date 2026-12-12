@@ -22,7 +22,15 @@ def test_generate_follows_the_song_and_downloads_flac(fake_ace, tmp_path):
 def test_unset_controls_stay_out_of_the_request(fake_ace, tmp_path):
     AceClient(fake_ace.base).generate("x", "", 0, -1, out_dir=tmp_path, poll=0.01, abc=False, bpm=None, keyscale="")
     body = [b for m, p, b in fake_ace.requests if p == "/api/sessions"][0]
-    assert body == {"caption": "x", "streaming": False}
+    # `abc` is the one exception: the service writes a score first unless told `false`, so an off switch is sent
+    assert body == {"caption": "x", "abc": False, "streaming": False}
+
+
+def test_abc_off_is_sent_as_false(fake_ace, tmp_path):
+    # found by a real run: the service's default is abc=true, which costs a whole extra LM stage (minutes on a CPU)
+    AceClient(fake_ace.base).generate("x", out_dir=tmp_path, poll=0.01, abc=False)
+    body = [b for m, p, b in fake_ace.requests if p == "/api/sessions"][0]
+    assert body["abc"] is False
 
 
 def test_abc_and_bpm_are_sent_when_set(fake_ace, tmp_path):

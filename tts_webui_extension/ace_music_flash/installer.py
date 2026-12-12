@@ -161,8 +161,23 @@ def program_env(settings: Settings, plan: Optional[Plan] = None) -> dict:
     return env
 
 
-def precision_args(settings: Settings) -> List[str]:
-    return [] if settings.precision == "auto" else ["--precision", settings.precision]
+def effective_precision(settings: Settings, plan: Optional[Plan] = None) -> str:
+    """The LM precision to download and run: the setting, except that the CPU baseline's bf16 is fixed.
+
+    The plan's precision holds only while the language-model runtime is the plan's own (the Transformers
+    baseline reads the bf16 checkpoint); a user who picks another `lm_backend` gets their own setting.
+    """
+    if plan is not None and plan.precision:
+        plan_lm = plan.service_args[plan.service_args.index("--lm-backend") + 1] if "--lm-backend" in plan.service_args else None
+        lm = settings.lm_backend if settings.lm_backend != "auto" else plan_lm
+        if lm == plan_lm:
+            return plan.precision
+    return settings.precision
+
+
+def precision_args(settings: Settings, plan: Optional[Plan] = None) -> List[str]:
+    precision = effective_precision(settings, plan)
+    return [] if precision == "auto" else ["--precision", precision]
 
 
 def _stream(argv: List[str], env: dict, log: Log) -> int:
@@ -188,7 +203,7 @@ def run_setup(settings: Settings, plan: Optional[Plan] = None, log: Log = _noop)
     if shutil.which("uv") is None and not settings.python:
         log("warning: `uv` is not on PATH; acemusic setup needs it (or set the 'python' setting)")
     argv = [str(settings.binary()), "setup", "--models", str(settings.models_path())]
-    argv += precision_args(settings) + ["--source", settings.source]
+    argv += precision_args(settings, plan) + ["--source", settings.source]
     rc = _stream(argv, program_env(settings, plan), log)
     if rc != 0:
         raise InstallError(f"acemusic setup exited with {rc}; the manual route is `uv sync --extra {' --extra '.join(plan.extras) or 'pytorch'}` and the 'python' setting")
@@ -197,7 +212,7 @@ def run_setup(settings: Settings, plan: Optional[Plan] = None, log: Log = _noop)
 def download_models(settings: Settings, plan: Optional[Plan] = None, log: Log = _noop, dry_run: bool = False) -> None:
     """`acemusic download`: lm + dit + decoder (about 8 GB at int4). A stopped download continues."""
     argv = [str(settings.binary()), "download", "--models", str(settings.models_path()), "--source", settings.source]
-    argv += precision_args(settings)
+    argv += precision_args(settings, plan or detect_plan())
     if dry_run:
         argv.append("--dry-run")
     rc = _stream(argv, program_env(settings, plan), log)
