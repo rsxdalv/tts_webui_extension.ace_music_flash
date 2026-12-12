@@ -65,7 +65,9 @@ class AceClient:
         if seed is not None and seed >= 0:
             body["seed"] = int(seed)
         for k, v in extra.items():
-            if v not in (None, "", 0, False):  # unset optional controls stay out of the request
+            if isinstance(v, bool):  # an explicit switch always goes out: the service's own default for `abc` is true
+                body[k] = v
+            elif v not in (None, "", 0):  # unset optional controls stay out of the request
                 body[k] = v
         # Whole-file result wanted: no live streaming needed, so render once at the end.
         body.setdefault("streaming", False)
