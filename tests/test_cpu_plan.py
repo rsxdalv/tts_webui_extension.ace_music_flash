@@ -2,6 +2,8 @@
 
 import json
 import threading
+
+import pytest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from tts_webui_extension.ace_music_flash.installer import effective_precision, precision_args
@@ -102,3 +104,24 @@ def test_startup_error_falls_back_to_the_last_error_line_of_the_log():
         assert startup_error(f"http://127.0.0.1:{srv.server_port}", []) == ""
     finally:
         srv.shutdown()
+
+
+def test_download_models_asks_for_bf16_on_the_cpu_plan(home, monkeypatch):
+    # the plan decides the download too: int4 on a no-GPU machine would fetch a checkpoint the baseline cannot read
+    from tts_webui_extension.ace_music_flash import installer
+
+    seen = []
+    monkeypatch.setattr(installer, "_stream", lambda argv, env, log: seen.append(argv) or 0)
+    installer.download_models(Settings(precision="int4"), cpu_plan(), dry_run=True)
+    argv = seen[0]
+    assert argv[argv.index("--precision") + 1] == "bf16" and "--dry-run" in argv
+
+
+def test_status_text_names_the_precision_the_plan_uses(home, monkeypatch):
+    pytest.importorskip("gradio")
+    from tts_webui_extension.ace_music_flash import gradio_app
+
+    monkeypatch.setattr(gradio_app, "detect_plan", cpu_plan)
+    monkeypatch.setattr(gradio_app, "load_settings", lambda: Settings(precision="int4"))
+    text = gradio_app._status_text()
+    assert "Models (bf16):" in text, text

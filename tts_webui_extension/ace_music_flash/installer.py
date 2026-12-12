@@ -212,7 +212,7 @@ def run_setup(settings: Settings, plan: Optional[Plan] = None, log: Log = _noop)
 def download_models(settings: Settings, plan: Optional[Plan] = None, log: Log = _noop, dry_run: bool = False) -> None:
     """`acemusic download`: lm + dit + decoder (about 8 GB at int4). A stopped download continues."""
     argv = [str(settings.binary()), "download", "--models", str(settings.models_path()), "--source", settings.source]
-    argv += precision_args(settings)
+    argv += precision_args(settings, plan or detect_plan())
     if dry_run:
         argv.append("--dry-run")
     rc = _stream(argv, program_env(settings, plan), log)

@@ -4,7 +4,7 @@ import stat
 import pytest
 
 from tts_webui_extension.ace_music_flash import installer
-from tts_webui_extension.ace_music_flash.platform_plan import make_plan
+from tts_webui_extension.ace_music_flash.platform_plan import Gpu, make_plan
 from tts_webui_extension.ace_music_flash.settings import Settings
 
 from conftest import make_tar, make_zip
@@ -71,8 +71,10 @@ def test_setup_and_download_pass_the_chosen_options(home):
     s.binary().write_text('#!/bin/sh\necho "args: $@"\necho "py=$ACEMUSIC_PYTHON"\n')
     s.binary().chmod(0o755)
     logs = []
-    installer.run_setup(s, make_plan("linux", "x86_64", None), logs.append)
-    installer.download_models(s, make_plan("linux", "x86_64", None), logs.append, dry_run=True)
+    # an NVIDIA plan honours the chosen precision (the CPU plan fixes bf16, see test_cpu_plan.py)
+    plan = make_plan("linux", "x86_64", Gpu("nvidia", "RTX 4090", 24 * 1024**3))
+    installer.run_setup(s, plan, logs.append)
+    installer.download_models(s, plan, logs.append, dry_run=True)
     text = "\n".join(logs)
     assert "setup --models" in text and "--precision int8" in text and "--source modelscope" in text
     assert "--dry-run" in text and "py=/opt/py/bin/python" in text
