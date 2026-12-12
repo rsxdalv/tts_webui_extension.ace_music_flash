@@ -35,6 +35,12 @@ class Plan:
     service_args: List[str] = field(default_factory=list)  # flags the plan itself adds
     env: dict = field(default_factory=dict)
     notes: List[str] = field(default_factory=list)
+    # Set by plans that need a fixed choice: the CPU baseline only loads the bf16 checkpoint and
+    # runs one worker at a time, whatever the settings say.
+    precision: Optional[str] = None
+    staged: Optional[bool] = None
+    device: str = ""  # "cpu" for the portable baseline; empty = upstream chooses
+    startup_timeout: int = 0  # seconds; 0 = the setting's value
 
     @property
     def vram_gib(self) -> float:
@@ -137,14 +143,22 @@ def make_plan(system: str, arch: str, gpu: Optional[Gpu]) -> Plan:
             )
         return plan
 
-    # No GPU upstream recognises: the documented portable baseline.
+    # No GPU upstream recognises: the portable baseline on the CPU. It needs the bf16 LM (the
+    # quantised checkpoints are for vLLM/MLX), one worker at a time (--staged), and the device
+    # named for both the LM and the audio models, because without a GPU upstream picks vLLM.
     plan.runtime = "transformers"
     plan.extras = ["pytorch"]
-    plan.service_args += ["--backend", "pytorch", "--lm-backend", "transformers"]
+    plan.device = "cpu"
+    plan.precision = "bf16"
+    plan.staged = True
+    plan.startup_timeout = 3600
+    plan.service_args += [
+        "--backend", "pytorch", "--lm-backend", "transformers", "--lm-device", "cpu", "--audio-device", "cpu",
+    ]
     plan.notes.append(
-        "No supported GPU found: falling back to the slow portable Transformers baseline "
-        "(`--lm-backend transformers`). Vulkan/CPU via `--backend cpp` needs the C++ programs and "
-        "GGUF weights (upstream docs: backend/README.md)."
+        "No supported GPU found: running on the CPU with the portable Transformers baseline "
+        "(bf16 language model, staged). It works but is slow: a few seconds of music take minutes. "
+        "It needs about 10 GB of free RAM and 10 GB of disk for the models."
     )
     return plan
 
@@ -158,5 +172,7 @@ def detect_plan() -> Plan:
 
 
 def recommended_staged(plan: Plan) -> bool:
-    """--staged for a card of 9.5 GiB or less (the 8 GB claim upstream is staged int4)."""
+    """--staged for a card of 9.5 GiB or less (the 8 GB claim upstream is staged int4), and always on the CPU."""
+    if plan.staged is not None:
+        return plan.staged
     return plan.gpu is not None and plan.gpu.vendor == "nvidia" and plan.vram_gib <= 9.5

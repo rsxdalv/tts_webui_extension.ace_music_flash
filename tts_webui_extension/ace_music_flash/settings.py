@@ -40,7 +40,8 @@ class Settings:
     source: str = "auto"
     port: int = 0
     auto_start: bool = True
-    startup_timeout: int = 900
+    # Seconds to wait for the models; 0 = automatic (900, or what the plan needs: the CPU baseline takes longer).
+    startup_timeout: int = 0
     release_base_url: str = DEFAULT_RELEASE_BASE_URL
 
     def validate(self) -> "Settings":

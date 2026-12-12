@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Callable, Iterable, List, Optional
 
-from .installer import InstallError, annotate, program_env
+from .installer import InstallError, annotate, effective_precision, program_env
 from .platform_plan import Plan, detect_plan, recommended_staged
 from .settings import Settings
 
@@ -37,6 +39,32 @@ def find_service(ports: Iterable[int] = PORTS, host: str = "127.0.0.1") -> Optio
     return None
 
 
+def _service_log_tail(lines: int = 40) -> List[str]:
+    """The last lines of the log `acemusic service start` writes (`$XDG_CONFIG_HOME/acemusic/service.log`)."""
+    root = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    try:
+        text = (Path(root) / "acemusic" / "service.log").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    return text.splitlines()[-lines:]
+
+
+def startup_error(base: str, log_lines: Optional[List[str]] = None) -> str:
+    """Why the service says readiness 'failed': a model's own `error` in /api/startup, else the log's last ERROR line."""
+    reasons: List[str] = []
+    try:
+        for model in _get_json(base + "/api/startup", 5.0).get("models", []):
+            if model.get("status") == "failed" and model.get("error"):
+                reasons.append(f"{model.get('name', 'model')}: {model['error']}")
+    except (OSError, ValueError):
+        pass
+    if not reasons:
+        errors = [ln for ln in (log_lines if log_lines is not None else _service_log_tail()) if "ERROR" in ln]
+        if errors:
+            reasons.append(errors[-1].split("|", 3)[-1].strip())
+    return "; ".join(reasons)
+
+
 def bits_for(precision: str) -> Optional[str]:
     return {"int4": "4", "int8": "8", "bf16": "16"}.get(precision)
 
@@ -59,16 +87,24 @@ def build_service_args(settings: Settings, plan: Plan) -> List[str]:
         args += ["--backend", backend]
     if lm_backend:
         args += ["--lm-backend", lm_backend]
+    # Devices the plan names (the CPU baseline) hold only for the runtime the plan itself chose.
+    for flag, owner in (("--lm-device", "--lm-backend"), ("--audio-device", "--backend")):
+        if flag in plan_args and owner in plan_args:
+            planned = plan_args[plan_args.index(owner) + 1]
+            if planned == (lm_backend if owner == "--lm-backend" else backend):
+                args += [flag, plan_args[plan_args.index(flag) + 1]]
 
-    # Precision: MLX/C++ take --bits; the vLLM family takes --precision.
-    if settings.precision != "auto":
+    # Precision: MLX/C++ take --bits; the vLLM family takes --precision; the Transformers baseline
+    # reads the bf16 checkpoint in `lm/` and takes neither.
+    precision = effective_precision(settings, plan)
+    if precision != "auto" and lm_backend != "transformers":
         if plan.runtime == "mlx" or backend == "mlx" or lm_backend in ("mlx", "cpp"):
-            bits = bits_for(settings.precision)
+            bits = bits_for(precision)
             if bits is None:
-                raise ServiceError(f"{settings.precision} is not available on this runtime (use int4, int8 or bf16)")
+                raise ServiceError(f"{precision} is not available on this runtime (use int4, int8 or bf16)")
             args += ["--bits", bits]
         else:
-            args += ["--precision", settings.precision]
+            args += ["--precision", precision]
 
     staged = {"on": True, "off": False}.get(settings.staged)
     if staged is None:
@@ -83,6 +119,11 @@ class ServiceManager:
         self.settings = settings
         self.plan = annotate(plan or detect_plan(), settings)
         self.ports = list(ports)
+
+    @property
+    def startup_timeout(self) -> int:
+        """Seconds to wait for the models: the setting when set, else the plan's own (the CPU baseline loads slowly), else 900."""
+        return self.settings.startup_timeout or self.plan.startup_timeout or 900
 
     def base_url(self) -> Optional[str]:
         return find_service(self.ports)
@@ -116,16 +157,16 @@ class ServiceManager:
             # `service start` detaches the service and waits for the models; it can take minutes.
             done = subprocess.run(
                 argv, env=program_env(self.settings, self.plan), capture_output=True, text=True,
-                timeout=self.settings.startup_timeout,
+                timeout=self.startup_timeout,
             )
         except subprocess.TimeoutExpired as e:
-            raise ServiceError(f"the models were not ready after {self.settings.startup_timeout} s") from e
+            raise ServiceError(f"the models were not ready after {self.startup_timeout} s") from e
         if done.returncode != 0:
             raise ServiceError((done.stderr or done.stdout).strip() or f"acemusic service start exited with {done.returncode}")
         return self.wait_ready(log=log)
 
     def wait_ready(self, timeout: Optional[float] = None, log: Callable[[str], None] = lambda _: None) -> str:
-        deadline = time.monotonic() + (timeout if timeout is not None else self.settings.startup_timeout)
+        deadline = time.monotonic() + (timeout if timeout is not None else self.startup_timeout)
         while time.monotonic() < deadline:
             base = self.base_url()
             if base:
@@ -136,7 +177,10 @@ class ServiceManager:
                 if info.get("readiness") == "ready":
                     return base
                 if info.get("readiness") == "failed":
-                    raise ServiceError("the service reports readiness 'failed'; see /api/startup")
+                    why = startup_error(base)
+                    raise ServiceError(
+                        "the models failed to load" + (f": {why}" if why else " (see /api/startup and the service log)")
+                    )
             time.sleep(1.0)
         raise ServiceError("the service did not become ready in time")
 
